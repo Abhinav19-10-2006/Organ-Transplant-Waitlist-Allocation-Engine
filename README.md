@@ -15,6 +15,19 @@ python3 -m ps127 \
 python3 -m unittest discover -v
 ```
 
+On Windows (PowerShell), run from the repository root. PowerShell continues lines with a backtick, not a backslash:
+
+```powershell
+python -m ps127 `
+  --candidates examples/candidates.csv `
+  --donors examples/donors.csv `
+  --transport examples/transport.csv `
+  --events examples/events.jsonl `
+  --output report.json
+
+python -m unittest discover -v
+```
+
 Use a Python 3.10+ executable for both commands. Omit `--output` to print the report to stdout. The example produces these allocations in order.
 
 | Donor | Candidate | Organs |
@@ -45,6 +58,8 @@ The example files give the exact headers. Times use ISO 8601 with a UTC offset, 
 | `CROSSMATCH` | `donor_id`, `organ`, `candidate_id`, `passed` boolean |
 
 An accepted offer stays pending until its cross-match command. End of file processes unanswered offers through their deadlines. The report includes the starting records, matrix, and command stream under `inputs`, the ordered `match_runs`, the timestamped `offer_log`, and the final `allocations`. Durations in JSON are objects with integer `microseconds`. Offer log entries use `run_number` to link to a match run.
+
+Offer log events: `PRIMARY_CALLED`, `BACKUP_CALLED`, `OFFERED` (with `deadline`; outcome `BACKUP_PROMOTED` when it follows a failed cross-match within 4 h), `OFFER_SKIPPED`, `RESPONSE` (decision or `TIMEOUT`), `RESPONSE_IGNORED` (outcome `AFTER_DEADLINE`, `ALREADY_ACCEPTED` or `NOT_CURRENT_OFFER`, followed by the decision), `CROSSMATCH` (with `elapsed` since the match run), `RERUN` (with `elapsed`), `COMPANION_HELD`, `COMPANION_RELEASED`, `ALLOCATED` and `EXHAUSTED`.
 
 ## Python integration
 
@@ -77,8 +92,8 @@ result = rank_candidates(
 | BR-05 | Size bounds are inclusive. Older-donor consent applies when donor age is over 60 and candidate age is under 40. For a paediatric donor, paediatric recipients have priority within each urgency group and tier, ahead of ABO preference and score. |
 | BR-06 | Score ties use clinical urgency, exact eligible waiting duration, fewer HLA mismatches, younger age, and earlier listing timestamp. Kidney has no separate urgency value in the assignment. Candidate ID makes otherwise exact ties reproducible. |
 | BR-07 | First offer in each run gets 60 minutes, subsequent offers 30. Responses at the exact deadline count. Timeout and nonmedical refusal share a candidate-wide 365-day window inclusive of day 365. A qualifying refusal sets or extends the 90-day bottom-of-list penalty. |
-| BR-08 | Primary and the next two candidates are called from each run. After failed cross-match through exactly four hours, the next eligible candidate from that run gets the offer, using called backups first. After four hours, a new match run refreshes the list and skips previous attempts in that sequence. Backup offers still use response and cross-match commands. |
-| BR-09 | Eligible combined liver–kidney and heart–lung allocations go to the rank-one life-saving-organ recipient. The engine records the original kidney ranking, holds the companion kidney while the liver sequence is open, and releases it for a fresh stand-alone run if unused. Lung is a companion only. In the absence of separate lung limits, the engine uses heart size and transport limits for the lung compatibility check and the heart cross-match result for the pair. |
+| BR-08 | Primary and the next two candidates are called from each run. After failed cross-match through exactly four hours, the next eligible candidate from that run gets the offer, using called backups first. After four hours, a new match run refreshes the list and skips previous attempts in that sequence. Backup offers still use response and cross-match commands. The elapsed time since the run is logged on the cross-match and any rerun, and a promoted backup's offer is marked `BACKUP_PROMOTED`. |
+| BR-09 | Eligible combined liver–kidney and heart–lung allocations go to the rank-one life-saving-organ recipient. The engine records the original kidney ranking and holds the companion kidney for the rank-1 liver candidate only. As soon as the liver offer moves to anyone else (refusal, timeout, skip or failed cross-match), the kidney is released for a fresh stand-alone run. The kidney's own offer log shows the hold with the candidate's kidney rank and, when the override applies, an `ALLOCATED` entry with outcome `MULTI_ORGAN_OVERRIDE` linked to the kidney match run. Lung is a companion only. In the absence of separate lung limits, the engine uses heart size and transport limits for the lung compatibility check and the heart cross-match result for the pair. |
 | BR-10 | Inactive and stale listings are skipped. A listing becomes stale at 90 days without a clinical update. Delisted, deceased, and transplanted listings leave the offerable waitlist. |
 | BR-11 | The report preserves initial inputs and original commands, timestamps, candidate snapshots and score components per run, exclusions and skips, outreach, offers, responses, cross-matches, and allocations. |
 | BR-12 | Compatibility, status, active penalty grouping, urgency override, tier, paediatric and ABO preferences, score, full tie-break sequence, combined-organ handling, and offer execution. Active penalties demote a candidate across the entire ranked list. |
