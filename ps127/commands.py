@@ -21,7 +21,7 @@ _ROW_ERRORS = (AttributeError, KeyError, TypeError, ValueError, OverflowError, D
 @dataclass(frozen=True)
 class InitialListing:
     candidate: Candidate
-    clinical_at: datetime | None
+    clinical_at: datetime
 
 
 def _timestamp(value: str) -> datetime:
@@ -45,7 +45,10 @@ def _integer(value: int | str) -> int:
 
 
 def _required(row: dict[str, str], name: str) -> str:
-    value = row[name].strip()
+    try:
+        value = row[name].strip()
+    except KeyError:
+        raise ValueError(f"{name} is required") from None
     if not value:
         raise ValueError(f"{name} is required")
     return value
@@ -64,16 +67,18 @@ def _hla(row: dict[str, str]) -> HLA:
 
 
 def _candidate(row: dict[str, str]) -> InitialListing:
+    listed_at = _timestamp(_required(row, "listed_at"))
+    clinical_at = _timestamp(row["clinical_at"]) if row.get("clinical_at") else listed_at
     return InitialListing(
         Candidate(
             candidate_id=_required(row, "candidate_id"),
             organ=Organ(_required(row, "organ").upper()),
             blood=Blood(_required(row, "blood").upper()),
             hla=_hla(row),
-            age=_integer(row["age"]),
-            weight_kg=Decimal(str(row["weight_kg"])),
+            age=_integer(_required(row, "age")),
+            weight_kg=Decimal(_required(row, "weight_kg")),
             centre=_centre(row),
-            listed_at=_timestamp(row["listed_at"]),
+            listed_at=listed_at,
             status=Status((row.get("status") or "ACTIVE").upper()),
             eligible_wait=timedelta(0),
             dialysis_days=_integer(row.get("dialysis_days") or 0),
@@ -81,7 +86,7 @@ def _candidate(row: dict[str, str]) -> InitialListing:
             heart_status=_integer(row["heart_status"]) if row.get("heart_status") not in ("", None) else None,
             consents_to_older_donor=_boolean(row.get("consent_older_donor") or False),
         ),
-        _timestamp(row["clinical_at"]) if row.get("clinical_at") else None,
+        clinical_at,
     )
 
 
@@ -91,15 +96,15 @@ def _donor(row: dict[str, str]) -> Donor:
         Organ(_required(row, "organ").upper()),
         Blood(_required(row, "blood").upper()),
         _hla(row),
-        _integer(row["age"]),
-        Decimal(row["weight_kg"]),
+        _integer(_required(row, "age")),
+        Decimal(_required(row, "weight_kg")),
         _centre(row),
-        _timestamp(row["cross_clamp_at"]),
+        _timestamp(_required(row, "cross_clamp_at")),
     )
 
 
 def _route(row: dict[str, str]) -> tuple[tuple[str, str], timedelta]:
-    microseconds = Decimal(row["minutes"]) * 60_000_000
+    microseconds = Decimal(_required(row, "minutes")) * 60_000_000
     if not microseconds.is_finite() or microseconds < 0 or microseconds != microseconds.to_integral_value():
         raise ValueError("transport minutes must be nonnegative and represent whole microseconds")
     route = _required(row, "from_hospital"), _required(row, "to_hospital")

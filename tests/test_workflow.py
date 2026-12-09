@@ -25,6 +25,21 @@ class WaitlistTests(unittest.TestCase):
         waitlist.update_clinical(key, NOW + timedelta(days=131), dialysis_days=180)
         self.assertEqual(waitlist.get(key, NOW + timedelta(days=131)).status, Status.ACTIVE)
 
+    def test_waiting_time_accumulates_across_multiple_active_periods(self):
+        waitlist = Waitlist()
+        listing = candidate("id", listed_at=NOW, eligible_wait=timedelta(0))
+        key = listing.candidate_id, listing.organ
+        waitlist.register(listing)
+
+        waitlist.set_status(key, Status.INACTIVE, NOW + timedelta(days=10))
+        waitlist.set_status(key, Status.ACTIVE, NOW + timedelta(days=20))
+        waitlist.set_status(key, Status.INACTIVE, NOW + timedelta(days=35))
+        waitlist.set_status(key, Status.ACTIVE, NOW + timedelta(days=50))
+
+        current = waitlist.get(key, NOW + timedelta(days=60))
+        self.assertEqual(current.eligible_wait, timedelta(days=35))
+        self.assertEqual(current.status, Status.ACTIVE)
+
     def test_relist_at_ninety_days_preserves_prior_eligible_wait(self):
         for days, expected in [(90, 61), (91, 1)]:
             with self.subTest(days=days):
