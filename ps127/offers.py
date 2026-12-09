@@ -29,6 +29,7 @@ class AuditEntry:
     deadline: datetime | None = None
     outcome: str | None = None
     related_organs: tuple[Organ, ...] = ()
+    elapsed: timedelta | None = None
 
 
 @dataclass(frozen=True)
@@ -49,6 +50,7 @@ class _Sequence:
     current: Match | None = None
     deadline: datetime | None = None
     offered_in_run: int = 0
+    timed_out: set[str] = field(default_factory=set)
 
     @property
     def key(self) -> OfferKey:
@@ -88,7 +90,8 @@ class OfferEngine:
         self.allocations: list[Allocation] = []
         self._sequences: dict[OfferKey, _Sequence] = {}
         self._started_donors: set[str] = set()
-        self._held_kidneys: set[str] = set()
+        # donor_id -> (liver candidate the kidney is held for, kidney match run number)
+        self._held_kidneys: dict[str, tuple[str, int]] = {}
         self._used_organs: set[OfferKey] = set()
         self._time: datetime | None = None
 
@@ -131,8 +134,15 @@ class OfferEngine:
             self._begin(self.donors[donor_id, Organ.HEART], at)
         if Organ.LIVER in organs:
             self._begin(self.donors[donor_id, Organ.LIVER], at)
-        if Organ.KIDNEY in organs and donor_id not in self._held_kidneys:
-            self._begin(self.donors[donor_id, Organ.KIDNEY], at)
+        kidney = donor_id, Organ.KIDNEY
+        # The liver sequence may already have held and released (and so started) the kidney.
+        if (
+            Organ.KIDNEY in organs
+            and donor_id not in self._held_kidneys
+            and kidney not in self._sequences
+            and kidney not in self._used_organs
+        ):
+            self._begin(self.donors[kidney], at)
 
     def _record_match(self, donor: Donor, at: datetime) -> MatchResult:
         result = rank_candidates(
@@ -154,9 +164,22 @@ class OfferEngine:
         if previous is None and donor.organ == Organ.LIVER and queue:
             top_id = queue[0].candidate.candidate_id
             if self._eligible_companion(seq, Organ.KIDNEY, top_id, at):
-                self._held_kidneys.add(donor.donor_id)
-                self._record_match(self.donors[donor.donor_id, Organ.KIDNEY], at)
+                kidney_result = self._record_match(self.donors[donor.donor_id, Organ.KIDNEY], at)
+                kidney_run = len(self.match_runs)
+                self._held_kidneys[donor.donor_id] = (top_id, kidney_run)
+                kidney_rank = next(
+                    (m.rank for m in kidney_result.ranked if m.candidate.candidate_id == top_id), None
+                )
                 self._log(seq, at, "COMPANION_HELD", top_id, related_organs=(Organ.KIDNEY,))
+                self._log_key(
+                    (donor.donor_id, Organ.KIDNEY),
+                    kidney_run,
+                    at,
+                    "COMPANION_HELD",
+                    top_id,
+                    outcome=f"HELD_FOR_LIVER_RANK_1; KIDNEY_RANK_{kidney_rank or 'UNRANKED'}",
+                    related_organs=(Organ.LIVER,),
+                )
 
         if queue:
             self._log(seq, at, "PRIMARY_CALLED", queue[0].candidate.candidate_id)
@@ -165,7 +188,18 @@ class OfferEngine:
         self._offer_next(seq, at)
 
     def _log(self, seq: _Sequence, at: datetime, event: str, candidate_id: str | None = None, **values) -> None:
-        self.audit.append(AuditEntry(at, event, *seq.key, candidate_id, seq.run_number, **values))
+        self._log_key(seq.key, seq.run_number, at, event, candidate_id, **values)
+
+    def _log_key(
+        self,
+        key: OfferKey,
+        run_number: int | None,
+        at: datetime,
+        event: str,
+        candidate_id: str | None = None,
+        **values,
+    ) -> None:
+        self.audit.append(AuditEntry(at, event, *key, candidate_id, run_number, **values))
 
     def _live_reason(self, donor: Donor, key: ListingKey, at: datetime, *, heart_lung: bool = False) -> str | None:
         candidate = self.waitlist.get(key, at)
@@ -174,7 +208,7 @@ class OfferEngine:
             return check.reason.value
         return None if candidate.status == Status.ACTIVE else candidate.status.value
 
-    def _offer_next(self, seq: _Sequence, at: datetime) -> None:
+    def _offer_next(self, seq: _Sequence, at: datetime, *, offer_outcome: str | None = None) -> None:
         seq.current = None
         seq.deadline = None
         while seq.queue:
@@ -185,23 +219,27 @@ class OfferEngine:
             if reason is not None:
                 self._log(seq, at, "OFFER_SKIPPED", candidate_id, outcome=reason)
                 continue
+            # Only the rank-1 liver recipient can take the companion kidney, so the hold
+            # ends as soon as the liver offer moves to anyone else.
+            self._release_kidney(seq, at, keep_for=candidate_id)
             seq.current = match
             limit = FIRST_RESPONSE if seq.offered_in_run == 0 else NEXT_RESPONSE
             seq.deadline = at + limit
             seq.offered_in_run += 1
-            self._log(seq, at, "OFFERED", candidate_id, deadline=seq.deadline)
+            self._log(seq, at, "OFFERED", candidate_id, deadline=seq.deadline, outcome=offer_outcome)
             return
         self._log(seq, at, "EXHAUSTED")
         self._release_kidney(seq, at)
 
-    def _release_kidney(self, seq: _Sequence, at: datetime) -> None:
+    def _release_kidney(self, seq: _Sequence, at: datetime, *, keep_for: str | None = None) -> None:
         donor_id, organ = seq.key
-        if organ != Organ.LIVER or donor_id not in self._held_kidneys:
+        held = self._held_kidneys.get(donor_id)
+        if organ != Organ.LIVER or held is None or held[0] == keep_for:
             return
-        self._held_kidneys.remove(donor_id)
+        del self._held_kidneys[donor_id]
         key = donor_id, Organ.KIDNEY
         if key not in self._used_organs:
-            self._log(seq, at, "COMPANION_RELEASED", related_organs=(Organ.KIDNEY,))
+            self._log(seq, at, "COMPANION_RELEASED", held[0], related_organs=(Organ.KIDNEY,))
             self._begin(self.donors[key], at)
 
     def _eligible_companion(self, seq: _Sequence, organ: Organ, candidate_id: str, at: datetime) -> bool:
@@ -225,6 +263,7 @@ class OfferEngine:
             self._log(seq, at, "OFFER_SKIPPED", candidate_id, outcome=candidate.status.value)
         else:
             self.refusals.record(candidate_id, at)
+            seq.timed_out.add(candidate_id)
             self._log(seq, at, "RESPONSE", candidate_id, outcome="TIMEOUT")
         self._offer_next(seq, at)
 
@@ -235,7 +274,13 @@ class OfferEngine:
         self.advance(at)
         seq = self._get_sequence(key)
         if not self._is_current(seq, candidate_id) or seq.deadline is None:
-            self._log(seq, at, "RESPONSE_IGNORED", candidate_id, outcome=decision)
+            if self._is_current(seq, candidate_id):
+                why = "ALREADY_ACCEPTED"
+            elif candidate_id in seq.timed_out:
+                why = "AFTER_DEADLINE"
+            else:
+                why = "NOT_CURRENT_OFFER"
+            self._log(seq, at, "RESPONSE_IGNORED", candidate_id, outcome=f"{why}:{decision}")
             return
         candidate = self.waitlist.get((candidate_id, seq.donor.organ), at)
         if candidate.status != Status.ACTIVE:
@@ -258,13 +303,16 @@ class OfferEngine:
         if not self._is_current(seq, candidate_id) or seq.deadline is not None:
             self._log(seq, at, "CROSSMATCH_IGNORED", candidate_id)
             return
-        self._log(seq, at, "CROSSMATCH", candidate_id, outcome="PASS" if passed else "FAIL")
+        elapsed = at - seq.result.run_at
+        self._log(seq, at, "CROSSMATCH", candidate_id, outcome="PASS" if passed else "FAIL", elapsed=elapsed)
         if not passed:
-            if at - seq.result.run_at > BACKUP_WINDOW:
-                self._log(seq, at, "RERUN", candidate_id)
+            # BR-08: up to and including exactly 4 h since the run, the next backup gets the
+            # organ from the same ranking; beyond 4 h the list is re-run.
+            if elapsed > BACKUP_WINDOW:
+                self._log(seq, at, "RERUN", candidate_id, elapsed=elapsed)
                 self._begin(seq.donor, at, previous=seq)
             else:
-                self._offer_next(seq, at)
+                self._offer_next(seq, at, offer_outcome="BACKUP_PROMOTED")
             return
 
         reason = self._live_reason(seq.donor, (candidate_id, seq.donor.organ), at)
@@ -286,6 +334,19 @@ class OfferEngine:
             self._used_organs.add((seq.donor.donor_id, organ))
         self.allocations.append(Allocation(at, seq.donor.donor_id, candidate_id, tuple(organs)))
         self._log(seq, at, "ALLOCATED", candidate_id, related_organs=tuple(organs))
+        held = self._held_kidneys.get(seq.donor.donor_id)
+        for organ in organs[1:]:
+            # Record the override in the companion organ's own log, linked to its match run.
+            run_number = held[1] if organ == Organ.KIDNEY and held is not None else None
+            self._log_key(
+                (seq.donor.donor_id, organ),
+                run_number,
+                at,
+                "ALLOCATED",
+                candidate_id,
+                outcome="MULTI_ORGAN_OVERRIDE",
+                related_organs=(seq.donor.organ,),
+            )
         seq.current = None
         self._release_kidney(seq, at)
 

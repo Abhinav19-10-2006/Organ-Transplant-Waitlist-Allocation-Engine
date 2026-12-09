@@ -73,6 +73,18 @@ class OfferTests(unittest.TestCase):
                          ["B", "C"])
         self.assertEqual([entry.deadline for entry in engine.audit if entry.event == "OFFERED"],
                          [NOW + timedelta(hours=1), exact + timedelta(minutes=30)])
+        failed = next(entry for entry in engine.audit if entry.event == "CROSSMATCH")
+        self.assertEqual((failed.outcome, failed.elapsed), ("FAIL", timedelta(hours=4)))
+        self.assertEqual([entry.candidate_id for entry in engine.audit if entry.outcome == "BACKUP_PROMOTED"],
+                         ["B"])
+
+    def test_late_response_is_logged_with_reason(self):
+        engine = self.make_engine([candidate("A"), candidate("B")])
+        engine.start("D1", NOW)
+        engine.respond(("D1", Organ.KIDNEY), "A", "ACCEPT", NOW + timedelta(hours=1, seconds=1))
+        ignored = engine.audit[-1]
+        self.assertEqual((ignored.event, ignored.candidate_id, ignored.outcome),
+                         ("RESPONSE_IGNORED", "A", "AFTER_DEADLINE:ACCEPT"))
 
     def test_after_four_hours_reranks_using_new_status(self):
         engine = self.make_engine([candidate("A"), candidate("B"), candidate("C")])
@@ -87,6 +99,8 @@ class OfferTests(unittest.TestCase):
         self.assertEqual(len(engine.match_runs), 2)
         self.assertEqual(rankings(engine.match_runs[-1]), ["A", "C"])
         self.assertEqual(engine.allocations[0].candidate_id, "C")
+        rerun = next(entry for entry in engine.audit if entry.event == "RERUN")
+        self.assertEqual(rerun.elapsed, timedelta(hours=4, microseconds=1))
 
     def test_medical_refusal_does_not_count_and_timeout_does(self):
         offers = [donor(donor_id=str(i)) for i in range(4)]
@@ -115,6 +129,34 @@ class OfferTests(unittest.TestCase):
         self.assertEqual(len(engine.allocations), 1)
         self.assertEqual(engine.allocations[0].organs, (Organ.LIVER, Organ.KIDNEY))
         self.assertEqual(engine.waitlist.get(("Z", Organ.KIDNEY), NOW).status, Status.TRANSPLANTED)
+        held = next(entry for entry in engine.audit
+                    if entry.event == "COMPANION_HELD" and entry.organ == Organ.KIDNEY)
+        self.assertEqual(held.outcome, "HELD_FOR_LIVER_RANK_1; KIDNEY_RANK_50")
+        self.assertEqual(
+            [(entry.candidate_id, entry.run_number, entry.outcome)
+             for entry in engine.audit if entry.event == "ALLOCATED" and entry.organ == Organ.KIDNEY],
+            [("Z", held.run_number, "MULTI_ORGAN_OVERRIDE")],
+        )
+
+    def test_kidney_hold_released_when_top_liver_candidate_refuses(self):
+        engine = self.make_engine(
+            [candidate("A", Organ.LIVER, meld=35), candidate("A"),
+             candidate("B", Organ.LIVER), candidate("C")],
+            [donor(Organ.LIVER), donor()],
+        )
+        engine.start("D1", NOW)
+        self.assertFalse([entry for entry in engine.audit
+                          if entry.organ == Organ.KIDNEY and entry.event == "OFFERED"])
+        refused_at = NOW + timedelta(minutes=10)
+        engine.respond(("D1", Organ.LIVER), "A", "REFUSE_NONMEDICAL", refused_at)
+        offers = [(entry.organ, entry.candidate_id, entry.at)
+                  for entry in engine.audit if entry.event == "OFFERED"]
+        self.assertIn((Organ.LIVER, "B", refused_at), offers)
+        # The kidney runs on its own the moment the rank-1 liver candidate is out,
+        # not after the remaining liver offers play out.
+        self.assertEqual([at for organ, _, at in offers if organ == Organ.KIDNEY], [refused_at])
+        self.assertEqual(engine.match_runs[-1].donor.organ, Organ.KIDNEY)
+        self.assertEqual(engine.match_runs[-1].run_at, refused_at)
 
     def test_refused_liver_releases_independent_kidney(self):
         engine = self.make_engine([candidate("A", Organ.LIVER), candidate("A")], [donor(Organ.LIVER), donor()])
