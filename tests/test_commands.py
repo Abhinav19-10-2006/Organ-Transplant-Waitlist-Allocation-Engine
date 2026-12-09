@@ -4,6 +4,8 @@ import subprocess
 import sys
 import unittest
 
+from ps127.commands import _candidate
+
 
 ROOT = Path(__file__).resolve().parents[1]
 COMMAND = [
@@ -16,6 +18,39 @@ COMMAND = [
 
 
 class CommandTests(unittest.TestCase):
+    def test_missing_clinical_timestamp_reports_effective_listing_time(self):
+        parsed = _candidate({
+            "candidate_id": "K1",
+            "organ": "KIDNEY",
+            "blood": "O",
+            "hla_a": "1/2",
+            "hla_b": "3/4",
+            "hla_dr": "5/6",
+            "age": "40",
+            "weight_kg": "70",
+            "hospital": "H1",
+            "city": "C1",
+            "zone": "Z1",
+            "listed_at": "2026-12-09T10:00:00Z",
+        })
+        self.assertEqual(parsed.clinical_at, parsed.candidate.listed_at)
+
+    def test_missing_required_candidate_field_has_field_name(self):
+        with self.assertRaisesRegex(ValueError, "age is required"):
+            _candidate({
+                "candidate_id": "K1",
+                "organ": "KIDNEY",
+                "blood": "O",
+                "hla_a": "1/2",
+                "hla_b": "3/4",
+                "hla_dr": "5/6",
+                "weight_kg": "70",
+                "hospital": "H1",
+                "city": "C1",
+                "zone": "Z1",
+                "listed_at": "2026-12-09T10:00:00Z",
+            })
+
     def test_sample_rankings_allocations_and_replay(self):
         def run():
             return subprocess.run(COMMAND, cwd=ROOT, check=True, capture_output=True, text=True).stdout
