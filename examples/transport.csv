@@ -1,0 +1,10 @@
+from_hospital,to_hospital,minutes
+H1,H1,0
+H1,H2,30
+H1,H3,60
+H2,H1,30
+H2,H2,0
+H2,H3,45
+H3,H1,60
+H3,H2,45
+H3,H3,0

@@ -1,0 +1,10 @@
+{"at":"2026-12-09T10:00:00Z","command":"RUN","donor_id":"D-L"}
+{"at":"2026-12-09T10:05:00Z","command":"RESPOND","donor_id":"D-L","organ":"LIVER","candidate_id":"L-URG","decision":"ACCEPT"}
+{"at":"2026-12-09T10:06:00Z","command":"CROSSMATCH","donor_id":"D-L","organ":"LIVER","candidate_id":"L-URG","passed":true}
+{"at":"2026-12-09T10:10:00Z","command":"RUN","donor_id":"D-H"}
+{"at":"2026-12-09T10:15:00Z","command":"RESPOND","donor_id":"D-H","organ":"HEART","candidate_id":"H-URG","decision":"REFUSE_NONMEDICAL"}
+{"at":"2026-12-09T10:20:00Z","command":"RESPOND","donor_id":"D-H","organ":"HEART","candidate_id":"H-LOCAL","decision":"ACCEPT"}
+{"at":"2026-12-09T10:22:00Z","command":"CROSSMATCH","donor_id":"D-H","organ":"HEART","candidate_id":"H-LOCAL","passed":true}
+{"at":"2026-12-09T10:30:00Z","command":"RUN","donor_id":"D-K"}
+{"at":"2026-12-09T11:35:00Z","command":"RESPOND","donor_id":"D-K","organ":"KIDNEY","candidate_id":"K-ZERO","decision":"ACCEPT"}
+{"at":"2026-12-09T11:40:00Z","command":"CROSSMATCH","donor_id":"D-K","organ":"KIDNEY","candidate_id":"K-ZERO","passed":true}

@@ -1,0 +1,5 @@
+donor_id,organ,blood,hla_a,hla_b,hla_dr,age,weight_kg,hospital,city,zone,cross_clamp_at
+D-L,LIVER,O,1/2,3/4,5/6,32,70,H1,C1,Z1,2026-12-09T10:00:00Z
+D-L,KIDNEY,O,1/2,3/4,5/6,32,70,H1,C1,Z1,2026-12-09T10:00:00Z
+D-H,HEART,O,1/2,3/4,5/6,39,70,H1,C1,Z1,2026-12-09T10:10:00Z
+D-K,KIDNEY,O,1/2,3/4,5/6,49,72,H1,C1,Z1,2026-12-09T10:30:00Z
